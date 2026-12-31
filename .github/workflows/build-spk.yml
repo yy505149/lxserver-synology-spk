@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout packaging repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: ShellCheck + POSIX 语法检查
         run: |
@@ -74,10 +74,10 @@ jobs:
 
     steps:
       - name: Checkout packaging repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Build SPK in target platform container
         run: |
@@ -97,7 +97,7 @@ jobs:
             '
 
       - name: Upload SPK artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: spk-${{ matrix.arch }}
           path: dist/spk/*.spk
@@ -109,7 +109,7 @@ jobs:
     if: ${{ github.event.inputs.publish_release != 'false' }}
     steps:
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           pattern: spk-*
