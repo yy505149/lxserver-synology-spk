@@ -85,10 +85,11 @@ lx_is_mounted() {
   grep -q " $1 " /proc/mounts 2>/dev/null
 }
 
-# 共享目录自愈：缺失时补建并把属主修正为包用户。
+# 共享目录自愈：缺失时尝试以当前用户补建并修正属主。
 # 背景：DSM 的 data-share 在共享目录被绕过 DSM 删除后，可能因内部注册残留
 # 误判“已存在”而跳过重建，导致服务启动时找不到共享目录。
-# 需要 root 权限（conf/privilege 通过 ctrl-script 将 prestart 指定为 run-as root）。
+# 套件以包用户运行（不申请 root）：仅当卷根目录可写时能自动补建；
+# 否则返回 1，由 lx_share_missing_hint 提示用户手动创建。
 # 成功返回 0；卷未挂载或无权限时返回 1。
 lx_ensure_share_root() {
   root="$(lx_share_root)" || root=""
@@ -130,6 +131,42 @@ lx_ensure_share_root() {
     chown "${LX_PKG_NAME}:${LX_PKG_NAME}" "${root}" 2>/dev/null || true
   fi
   lx_share_root >/dev/null 2>&1
+}
+
+# 共享目录不可用时的用户提示：写入 SYNOPKG_TEMP_LOGFILE（DSM 在安装/启动后展示给用户），并输出到 stderr
+lx_share_missing_hint() {
+  target="${LX_SHARED_BASE}"
+  if [ -L "${LX_SHARED_BASE}" ]; then
+    target="$(readlink "${LX_SHARED_BASE}" 2>/dev/null || true)"
+  fi
+  case "${target}" in
+    /volume[0-9]*/*) ;;
+    *) target="/volume1/${LX_SHARED_NAME}" ;;
+  esac
+  case "${SYNOPKG_DSM_LANGUAGE:-enu}" in
+    chs)
+      msg="共享目录不可用（缺失或不可写）：${target}
+请通过 SSH 执行创建：
+mkdir -p ${target} && chown ${LX_PKG_NAME}:${LX_PKG_NAME} ${target}
+或在 File Station 中创建共享文件夹 ${LX_SHARED_NAME}，然后重启套件。"
+      ;;
+    cht)
+      msg="共用目錄不可用（缺失或不可寫）：${target}
+請透過 SSH 執行建立：
+mkdir -p ${target} && chown ${LX_PKG_NAME}:${LX_PKG_NAME} ${target}
+或在 File Station 中建立共用資料夾 ${LX_SHARED_NAME}，然後重新啟動套件。"
+      ;;
+    *)
+      msg="Shared folder unavailable (missing or not writable): ${target}
+Create it via SSH:
+mkdir -p ${target} && chown ${LX_PKG_NAME}:${LX_PKG_NAME} ${target}
+Or create the shared folder '${LX_SHARED_NAME}' in File Station, then restart the package."
+      ;;
+  esac
+  if [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+    printf '%s\n' "${msg}" > "${SYNOPKG_TEMP_LOGFILE}" 2>/dev/null || true
+  fi
+  printf '%s\n' "${msg}" >&2
 }
 
 # 持久化配置目录：共享目录不可用时回退到套件 target/var

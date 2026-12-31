@@ -67,7 +67,13 @@ chmod +x build-spk.sh
 通过 `conf/resource` 的 `data-share` 机制，DSM 会创建共享目录 `lxserver`。  
 DSM 7 下该共享目录会映射为：`/var/packages/lxserver/shares/lxserver`
 
-**自愈机制**：若共享目录被删除（含绕过 DSM 直接 `rm` 的情况），套件每次启动前的 `prestart` 钩子（以 root 运行，见 `conf/privilege` 的 `ctrl-script`）会自动补建 `/volumeN/lxserver` 并把属主修正为包用户，无需手动创建。
+**目录缺失处理**：套件以包用户运行（不申请 root 权限）。正常情况下 `data-share` 会在安装时创建共享目录；若目录被绕过 DSM 删除（如直接 `rm`），DSM 可能误判“已存在”而跳过重建——此时安装/启动时会通过 DSM 脚本消息提示手动创建：
+
+```bash
+mkdir -p /volume1/lxserver && chown lxserver:lxserver /volume1/lxserver
+```
+
+若卷根目录对包用户可写，套件会自动补建，无需手动操作。
 
 程序运行时数据放在：
 

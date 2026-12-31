@@ -9,9 +9,8 @@ fi
 # shellcheck source=/dev/null
 . "${SCRIPT_DIR}/lib/common.sh"
 
-# postinst 以 root 运行（conf/privilege 的 ctrl-script）：
-# 安装时确保共享目录已创建。DSM 的 data-share 可能因内部注册残留误判“已存在”
-# 而跳过重建（例如曾在 DSM 之外 rm 掉共享目录），这里不依赖它的判断，缺失即补建。
+# 尝试补建共享目录（不申请 root：卷根目录可写时自动创建；
+# DSM 的 data-share 可能因注册残留跳过重建，缺失时下面会提示用户手动创建）
 lx_ensure_share_root || true
 
 # 持久化配置目录：优先共享目录，共享目录不可用时回退套件 target/var
@@ -59,8 +58,9 @@ case "${SYNOPKG_PKG_STATUS:-}" in
     ;;
 esac
 
-# postinst 以 root 运行，把本次写入的持久化文件/目录属主交还包用户，
-# 避免 start（以包用户运行）读不到端口与密码文件
-chown -R "${LX_PKG_NAME}:${LX_PKG_NAME}" "${PERSIST_DIR}" 2>/dev/null || true
+# 安装时共享目录仍缺失：通过 DSM 脚本消息提示用户手动创建（安装完成后展示）
+if ! lx_share_root >/dev/null 2>&1; then
+  lx_share_missing_hint
+fi
 
 exit 0
