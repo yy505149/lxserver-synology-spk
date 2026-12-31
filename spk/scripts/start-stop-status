@@ -336,6 +336,14 @@ start_daemon() {
   cd "${APP_DIR}" || exit 1
   "${NODE_BIN}" index.js >> "${LOG_DIR}/stdout.log" 2>> "${LOG_DIR}/stderr.log" &
   echo $! > "${PID_FILE}"
+  # 启动后确认进程存活：缺模块等秒级崩溃要向 DSM 报告启动失败，而不是显示假“已启动”
+  sleep 2
+  started_pid="$(tr -d ' \t\r\n' <"${PID_FILE}" 2>/dev/null || true)"
+  if [ -z "${started_pid}" ] || ! kill -0 "${started_pid}" 2>/dev/null; then
+    rm -f "${PID_FILE}"
+    echo "ERROR: node 进程启动后立即退出，请查看 ${LOG_DIR}/stderr.log" >&2
+    return 1
+  fi
   # 清理残留的旧定时器（如 node 异常退出后未被 stop 收割），避免重复启动
   if [ -f "${SOURCE_TIMER_PID_FILE}" ]; then
     old_timer_pid="$(tr -d ' \t\r\n' <"${SOURCE_TIMER_PID_FILE}" 2>/dev/null || true)"
@@ -400,6 +408,7 @@ daemon_status() {
   esac
 }
 
+# 各分支不加无条件 exit：让 start/status 透传真实退出码，DSM 才能正确显示启动失败/未运行
 case "$1" in
   start)
     daemon_status && exit 0
@@ -415,5 +424,3 @@ case "$1" in
     exit 1
     ;;
 esac
-
-exit 0
