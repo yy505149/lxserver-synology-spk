@@ -89,9 +89,9 @@ jobs:
             -e TARGET_ARCH_TAG="${{ matrix.arch }}" \
             -v "${{ github.workspace }}:/work" \
             -w /work \
-            node:20-bookworm bash -lc '
+            node:22-bookworm bash -lc '
               apt-get update &&
-              apt-get install -y --no-install-recommends git ca-certificates tar perl &&
+              apt-get install -y --no-install-recommends git ca-certificates tar perl curl xz-utils &&
               chmod +x ./build-spk.sh &&
               ./build-spk.sh
             '

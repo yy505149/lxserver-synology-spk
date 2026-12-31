@@ -246,7 +246,11 @@ source_timer_loop() {
   done
 }
 
-NODE_BIN="/var/packages/Node.js_v20/target/usr/local/bin/node"
+# 优先使用 SPK 内置 Node 22（含 node:sqlite，lxserver 要求 >=22.13），再回退到群晖套件 / PATH
+NODE_BIN="${APP_DIR}/runtime/node/bin/node"
+if [ ! -x "${NODE_BIN}" ]; then
+  NODE_BIN="/var/packages/Node.js_v20/target/usr/local/bin/node"
+fi
 if [ ! -x "${NODE_BIN}" ]; then
   NODE_BIN="$(command -v node)"
 fi

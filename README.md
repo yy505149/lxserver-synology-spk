@@ -1,6 +1,6 @@
 # LXServer Synology SPK 打包说明
 
-本仓库通过 GitHub Actions 自动构建 DSM 7 可用的 SPK 套件，依赖群晖官方 `Node.js_v20` 运行 `lxserver`。
+本仓库通过 GitHub Actions 自动构建 DSM 7 可用的 SPK 套件。SPK **内置 Node 22 运行时**（含 `node:sqlite`，lxserver 要求 `>=22.13`），无需在群晖上另装 Node.js 套件。
 构建时会按配置自动拉取 `lxserver` 源码仓库。
 
 ## 可配置项
@@ -9,6 +9,7 @@
 - `LXSERVER_REF`：源码分支/标签/提交（默认 `main`）
 - `SPK_VERSION_OVERRIDE`：覆盖 SPK `INFO` 版本号（可选）
 - `TARGET_ARCH_TAG`：产物文件名中的架构后缀（默认 `uname -m`）
+- `NODE_RUNTIME_VERSION`：内置 Node 运行时版本（默认 `v22.24.0`，需为 nodejs.org 提供的 `linux-x64`/`linux-arm64` 官方发行版）
 
 ## 目录结构
 
@@ -49,7 +50,7 @@
 
 ## 本地调试（可选）
 
-如果需要本地排查构建问题，可手动执行：
+如果需要本地排查构建问题，可手动执行（构建机需 Node >= 22、`curl`、`xz`）：
 
 ```bash
 chmod +x build-spk.sh
@@ -58,9 +59,8 @@ chmod +x build-spk.sh
 
 ## 安装说明
 
-1. 先在群晖套件中心安装 `Node.js v20`。
-2. 在套件中心使用“手动安装”选择生成的 `.spk`。
-3. 安装后启动套件，默认监听 `9527` 端口。
+1. 在套件中心使用“手动安装”选择生成的 `.spk`（无需预先安装 Node.js 套件，运行时已内置）。
+2. 安装后启动套件，默认监听 `9527` 端口。
 
 ## 数据目录
 
