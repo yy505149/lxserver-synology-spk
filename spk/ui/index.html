@@ -58,17 +58,17 @@
           <label for="port">服务端口</label>
           <input id="port" type="number" min="1" max="65535" value="" placeholder="读取中..." />
         </div>
-    <div class="row">
-      <label>监听地址</label>
-      <input value="IPv6/双栈 (::)" disabled />
-    </div>
+        <div class="row">
+          <label>监听地址</label>
+          <input value="IPv6/双栈 (::)" disabled />
+        </div>
         <div class="row">
           <label for="password">管理密码</label>
           <input id="newPassword" type="password" placeholder="留空则不修改" />
         </div>
         <div class="row switch-row">
           <input id="defaultSourceEnabled" type="checkbox" checked />
-          <label for="defaultSourceEnabled">启用默认自定义源（musicapi.js）</label>
+          <label for="defaultSourceEnabled">启用默认自定义源（<span id="sourceIdLabel">musicapi.js</span>）</label>
         </div>
         <div class="row switch-row">
           <input id="autoUpdateEnabled" type="checkbox" checked />
@@ -76,7 +76,7 @@
         </div>
         <div class="actions">
           <button id="saveBtn">保存并生效</button>
-          <button id="updateBtn">立即检查并更新默认源</button>
+          <button id="updateBtn" disabled>立即检查并更新默认源</button>
         </div>
         <div id="msg"></div>
         <div id="err"></div>
@@ -84,28 +84,52 @@
     </div>
     <script>
       const saveBtn = document.getElementById("saveBtn");
+      const updateBtn = document.getElementById("updateBtn");
       const msg = document.getElementById("msg");
       const err = document.getElementById("err");
       const portEl = document.getElementById("port");
       const defaultSourceEnabledEl = document.getElementById("defaultSourceEnabled");
       const autoUpdateEnabledEl = document.getElementById("autoUpdateEnabled");
-      const updateBtn = document.getElementById("updateBtn");
+      const sourceIdLabel = document.getElementById("sourceIdLabel");
+
+      // 统一的 CGI 请求：返回解析后的 JSON；失败时抛出带提示的 Error
+      async function requestCgi(method, params) {
+        const init = { method, credentials: "include" };
+        if (params) {
+          init.headers = {
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          };
+          init.body = params.toString();
+        }
+        const res = await fetch("./apply.cgi", init);
+        const text = await res.text();
+        let data = {};
+        try { data = JSON.parse(text); } catch {}
+        if (!res.ok || !data || !data.success) {
+          throw new Error((data && data.error) || "请求失败: HTTP " + res.status);
+        }
+        return data;
+      }
+
+      function showError(e) {
+        err.textContent = e.message || String(e);
+      }
+
+      function fillForm(data) {
+        if (data.port) portEl.value = String(data.port);
+        defaultSourceEnabledEl.checked = String(data.default_source_enabled || "1") === "1";
+        autoUpdateEnabledEl.checked = String(data.source_auto_update_enabled || "1") === "1";
+        if (data.default_source_id) sourceIdLabel.textContent = data.default_source_id;
+      }
 
       (async () => {
         try {
-          const res = await fetch("./apply.cgi", { method: "GET", credentials: "include" });
-          const text = await res.text();
-          let data = {};
-          try { data = JSON.parse(text); } catch {}
-          if (res.ok && data && data.success && data.port) {
-            portEl.value = String(data.port);
-            defaultSourceEnabledEl.checked = String(data.default_source_enabled || "1") === "1";
-            autoUpdateEnabledEl.checked = String(data.source_auto_update_enabled || "1") === "1";
-          } else if (!portEl.value) {
-            portEl.value = "9527";
-          }
+          fillForm(await requestCgi("GET"));
         } catch {
+          // 读取失败时回退默认端口，保持页面可用
           if (!portEl.value) portEl.value = "9527";
+        } finally {
+          updateBtn.disabled = false;
         }
       })();
 
@@ -127,29 +151,15 @@
           body.set("default_source_enabled", defaultSourceEnabledEl.checked ? "1" : "0");
           body.set("source_auto_update_enabled", autoUpdateEnabledEl.checked ? "1" : "0");
           if (newPassword) body.set("password", newPassword);
-          const res = await fetch("./apply.cgi", {
-            method: "POST",
-            credentials: "include",
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            },
-            body: body.toString(),
-          });
-          const text = await res.text();
-          let data = {};
-          try { data = JSON.parse(text); } catch {}
-          if (!res.ok || !data.success) {
-            throw new Error((data && data.error) || ("请求失败: HTTP " + res.status));
-          }
-          msg.textContent =
-            "配置已保存，套件已请求重启。";
+          await requestCgi("POST", body);
+          msg.textContent = "配置已保存，套件已请求重启。";
           setTimeout(() => {
             try {
               window.parent.postMessage({ type: "LXSERVER_CLOSE" }, "*");
             } catch {}
           }, 300);
         } catch (e) {
-          err.textContent = e.message || String(e);
+          showError(e);
         } finally {
           saveBtn.disabled = false;
         }
@@ -163,23 +173,10 @@
         try {
           const body = new URLSearchParams();
           body.set("action", "update_source");
-          const res = await fetch("./apply.cgi", {
-            method: "POST",
-            credentials: "include",
-            headers: {
-              "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-            },
-            body: body.toString(),
-          });
-          const text = await res.text();
-          let data = {};
-          try { data = JSON.parse(text); } catch {}
-          if (!res.ok || !data.success) {
-            throw new Error((data && data.error) || ("请求失败: HTTP " + res.status));
-          }
+          await requestCgi("POST", body);
           msg.textContent = "已触发默认源更新并重启服务，请稍后刷新页面查看效果。";
         } catch (e) {
-          err.textContent = e.message || String(e);
+          showError(e);
         } finally {
           saveBtn.disabled = false;
           updateBtn.disabled = false;

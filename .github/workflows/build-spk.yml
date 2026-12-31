@@ -28,8 +28,40 @@ permissions:
   contents: write
 
 jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout packaging repo
+        uses: actions/checkout@v4
+
+      - name: ShellCheck + POSIX 语法检查
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends shellcheck
+          fi
+          shellcheck --version
+
+          # 所有 shell 脚本（含 lib/）：shellcheck 静态检查 + bash/dash 双语法
+          find spk/scripts -type f ! -name '*.js' -print0 |
+            xargs -0 shellcheck -x
+          shellcheck -x build-spk.sh spk/ui/apply.cgi
+
+          # build-spk.sh 是 bash 脚本（含进程替换），其余按 POSIX 检查
+          bash -n build-spk.sh
+          for f in $(find spk/scripts -type f ! -name '*.js') spk/ui/apply.cgi; do
+            bash -n "$f"
+            dash -n "$f"
+          done
+
+          # 拆分出的 node 脚本做语法检查
+          find spk/scripts -type f -name '*.js' -print0 |
+            xargs -0 -n1 node --check
+
   build:
     name: ${{ matrix.arch }}
+    needs: lint
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false

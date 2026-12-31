@@ -34,6 +34,20 @@ normalize_lf() {
   perl -pi -e 's/\r$//' "${file}"
 }
 
+# 对构建产物副本统一 LF：只处理拷贝后的文件，绝不改写仓库源文件
+normalize_lf_tree() {
+  local target="$1"
+  [ -e "${target}" ] || return 0
+  if [ -d "${target}" ]; then
+    local f
+    while IFS= read -r -d '' f; do
+      normalize_lf "${f}"
+    done < <(find "${target}" -type f -print0)
+  else
+    normalize_lf "${target}"
+  fi
+}
+
 need_cmd git
 need_cmd node
 need_cmd npm
@@ -64,13 +78,6 @@ echo "[1/8] 清理构建目录"
 rm -rf "${WORK_DIR}"
 mkdir -p "${WORK_DIR}/package" "${OUTPUT_DIR}"
 
-echo "[init] 规范换行符（强制 LF）"
-normalize_lf "${SCRIPT_DIR}/build-spk.sh"
-normalize_lf "${SPK_META_DIR}/ui/apply.cgi"
-for script in "${SPK_META_DIR}/scripts/"*; do
-  normalize_lf "${script}"
-done
-
 echo "[2/8] 拉取 lxserver 源码"
 git clone --depth 1 --branch "${LXSERVER_REF}" "${LXSERVER_REPO}" "${SOURCE_DIR}"
 if [ -n "${SPK_VERSION_OVERRIDE}" ]; then
@@ -93,9 +100,8 @@ npx rimraf server
 npx tsc --project tsconfig.json
 npx tsc-alias -p tsconfig.json
 
-echo "[5/8] 切换到生产依赖"
-rm -rf "${SOURCE_DIR}/node_modules"
-npm ci --omit=dev
+echo "[5/8] 移除开发依赖"
+npm prune --omit=dev
 
 echo "[6/8] 组装 package.tgz"
 mkdir -p "${WORK_DIR}/app"
@@ -107,6 +113,24 @@ cp "${SOURCE_DIR}/config.js" "${WORK_DIR}/app/"
 cp "${SOURCE_DIR}/package.json" "${WORK_DIR}/app/"
 cp -R "${SPK_META_DIR}/ui" "${WORK_DIR}/ui"
 chmod +x "${WORK_DIR}/ui/apply.cgi"
+
+echo "[init] 规范换行符（仅处理构建副本，强制 LF）"
+normalize_lf_tree "${WORK_DIR}/ui"
+
+# 校验上游 package.json 的 files 字段未包含未打包内容，避免新增产物被静默漏掉
+SOURCE_DIR="${SOURCE_DIR}" node -e '
+const fs = require("fs");
+const path = require("path");
+const src = process.env.SOURCE_DIR;
+const pkg = JSON.parse(fs.readFileSync(path.join(src, "package.json"), "utf8"));
+const packed = new Set(["server", "public", "node_modules", "index.js", "config.js", "package.json"]);
+const extra = (pkg.files || []).map((f) => f.replace(/\/+$/, "")).filter((f) => !packed.has(f));
+if (extra.length) {
+  console.error("错误: 上游 package.json 的 files 字段包含未打包内容: " + extra.join(", "));
+  process.exit(1);
+}
+'
+
 tar -czf "${WORK_DIR}/package/package.tgz" -C "${WORK_DIR}" app ui
 
 echo "[7/8] 复制 SPK 元信息"
@@ -118,7 +142,14 @@ cp -R "${SPK_META_DIR}/conf/." "${WORK_DIR}/package/conf/"
 cp "${SPK_META_DIR}/PACKAGE_ICON.PNG" "${WORK_DIR}/package/PACKAGE_ICON.PNG"
 cp "${SPK_META_DIR}/PACKAGE_ICON_256.PNG" "${WORK_DIR}/package/PACKAGE_ICON_256.PNG"
 cp -R "${SPK_META_DIR}/WIZARD_UIFILES" "${WORK_DIR}/package/WIZARD_UIFILES"
-chmod +x "${WORK_DIR}/package/scripts/"*
+
+echo "[init] 规范换行符（仅处理构建副本，强制 LF）"
+normalize_lf_tree "${WORK_DIR}/package/scripts"
+normalize_lf_tree "${WORK_DIR}/package/conf"
+normalize_lf_tree "${WORK_DIR}/package/WIZARD_UIFILES"
+normalize_lf_tree "${WORK_DIR}/package/INFO"
+
+find "${WORK_DIR}/package/scripts" -type f -exec chmod +x {} +
 
 echo "[8/8] 打包 SPK"
 tar --format=ustar -cf "${OUTPUT_DIR}/${SPK_NAME}" \

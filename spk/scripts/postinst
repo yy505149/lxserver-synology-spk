@@ -1,45 +1,22 @@
 #!/bin/sh
 
-PKG_DIR="${SYNOPKG_PKGDEST:-/var/packages/${SYNOPKG_PKGNAME}/target}"
-VAR_DIR="${PKG_DIR}/var"
-SHARES_DIR="/var/packages/${SYNOPKG_PKGNAME}/shares"
-SHARED_BASE="${SHARES_DIR}/lxserver"
-PERSIST_SUBDIR="synology-pkg-var"
-
-resolve_share_root() {
-  SHARE_ROOT="${SHARED_BASE}"
-  if [ ! -d "${SHARE_ROOT}" ]; then
-    for v in /volume*; do
-      [ -d "${v}" ] || continue
-      case "${v}" in
-        /volume[0-9]*)
-          if [ -d "${v}/lxserver" ]; then
-            SHARE_ROOT="${v}/lxserver"
-            break
-          fi
-          ;;
-      esac
-    done
-  fi
-  if [ ! -d "${SHARE_ROOT}" ]; then
-    return 1
-  fi
-  printf '%s' "${SHARE_ROOT}"
-  return 0
-}
-
-PERSIST_DIR=""
-if sr="$(resolve_share_root)"; then
-  PERSIST_DIR="${sr}/${PERSIST_SUBDIR}"
+# 定位并加载公共库（包脚本位于 /var/packages/<pkg>/scripts/）
+SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -z "${SCRIPT_DIR}" ] || [ ! -r "${SCRIPT_DIR}/lib/common.sh" ]; then
+  echo "ERROR: 未找到公共库 lib/common.sh" >&2
+  exit 1
 fi
-if [ -z "${PERSIST_DIR}" ]; then
-  PERSIST_DIR="${VAR_DIR}"
-fi
+# shellcheck source=/dev/null
+. "${SCRIPT_DIR}/lib/common.sh"
+
+# 持久化配置目录：优先共享目录，共享目录不可用时回退套件 target/var
+PERSIST_DIR="$(lx_persist_dir)"
 
 mkdir -p "${PERSIST_DIR}"
 
-PORT_FILE="${PERSIST_DIR}/port"
-PASSWORD_FILE="${PERSIST_DIR}/admin_password"
+PORT_FILE="${PERSIST_DIR}/${LX_FILE_PORT}"
+PASSWORD_FILE="${PERSIST_DIR}/${LX_FILE_PASSWORD}"
+MAX_CONCURRENT_DOWNLOADS_FILE="${PERSIST_DIR}/${LX_FILE_MAX_DOWNLOADS}"
 
 # 升级时不覆盖已有端口与密码；安装/重装时允许写入向导值。
 case "${SYNOPKG_PKG_STATUS:-}" in
@@ -47,21 +24,32 @@ case "${SYNOPKG_PKG_STATUS:-}" in
     ;;
   *)
     PORT_VALUE="$(echo "${WIZARD_SERVICE_PORT:-}" | tr -d ' \t\r\n')"
-    if [ -n "${PORT_VALUE}" ]; then
-      case "${PORT_VALUE}" in
-        ''|*[!0-9]*)
-          ;;
-        *)
-          if [ "${PORT_VALUE}" -ge 1 ] && [ "${PORT_VALUE}" -le 65535 ]; then
-            echo "${PORT_VALUE}" > "${PORT_FILE}"
-          fi
-          ;;
-      esac
+    if lx_is_positive_int "${PORT_VALUE}" && [ "${PORT_VALUE}" -le 65535 ]; then
+      lx_atomic_write "${PORT_FILE}" "${PORT_VALUE}" || {
+        echo "ERROR: 无法写入端口配置 ${PORT_FILE}" >&2
+        exit 1
+      }
     fi
 
     if [ -n "${WIZARD_ADMIN_PASSWORD:-}" ]; then
-      printf '%s' "${WIZARD_ADMIN_PASSWORD}" > "${PASSWORD_FILE}"
-      chmod 600 "${PASSWORD_FILE}"
+      # 密码文件不能带换行（运行时整体作为 FRONTEND_PASSWORD 注入）
+      tmp_file="${PASSWORD_FILE}.tmp.$$"
+      if printf '%s' "${WIZARD_ADMIN_PASSWORD}" > "${tmp_file}" &&
+        mv -f "${tmp_file}" "${PASSWORD_FILE}" 2>/dev/null; then
+        chmod 600 "${PASSWORD_FILE}" 2>/dev/null || true
+      else
+        rm -f "${tmp_file}" 2>/dev/null || true
+        echo "ERROR: 无法写入管理密码 ${PASSWORD_FILE}" >&2
+        exit 1
+      fi
+    fi
+
+    # 初始安装：限制并发缓存下载数为 1（升级与已有配置不覆盖）
+    if [ ! -f "${MAX_CONCURRENT_DOWNLOADS_FILE}" ]; then
+      lx_atomic_write "${MAX_CONCURRENT_DOWNLOADS_FILE}" "1" || {
+        echo "ERROR: 无法写入并发下载配置 ${MAX_CONCURRENT_DOWNLOADS_FILE}" >&2
+        exit 1
+      }
     fi
     ;;
 esac

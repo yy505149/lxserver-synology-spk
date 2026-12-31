@@ -1,66 +1,64 @@
 #!/bin/sh
 
-PKG_DIR="${SYNOPKG_PKGDEST:-/var/packages/${SYNOPKG_PKGNAME}/target}"
+# 定位并加载公共库（包脚本位于 /var/packages/<pkg>/scripts/）
+SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+if [ -z "${SCRIPT_DIR}" ] || [ ! -r "${SCRIPT_DIR}/lib/common.sh" ]; then
+  echo "ERROR: 未找到公共库 lib/common.sh" >&2
+  exit 1
+fi
+# shellcheck source=/dev/null
+. "${SCRIPT_DIR}/lib/common.sh"
+
+PKG_DIR="${SYNOPKG_PKGDEST:-${LX_TARGET_DIR}}"
 APP_DIR="${PKG_DIR}/app"
 VAR_DIR="${PKG_DIR}/var"
 RUN_DIR="${VAR_DIR}/run"
-PID_FILE="${RUN_DIR}/lxserver.pid"
+PID_FILE="${RUN_DIR}/${LX_PKG_NAME}.pid"
 LOG_DIR="${VAR_DIR}/logs"
 DATA_DIR="${VAR_DIR}/data"
 CACHE_DIR="${VAR_DIR}/cache"
 MUSIC_DIR="${VAR_DIR}/music"
-SHARES_DIR="/var/packages/${SYNOPKG_PKGNAME}/shares"
-SHARED_BASE="${SHARES_DIR}/lxserver"
-PERSIST_SUBDIR="synology-pkg-var"
-PORT_DEFAULT="9527"
-BIND_IP_DEFAULT="::"
+SHARED_BASE="${LX_SHARED_BASE}"
+PERSIST_SUBDIR="${LX_PERSIST_SUBDIR}"
+PORT_DEFAULT="${LX_PORT_DEFAULT}"
+BIND_IP_DEFAULT="${LX_BIND_IP_DEFAULT}"
 PORT_FILE=""
 BIND_IP_FILE=""
 PASSWORD_FILE=""
 OLD_PKG_VAR="${VAR_DIR}"
 OPEN_USER_DIR=""
 OPEN_SETTINGS=""
-DEFAULT_SOURCE_URL="https://ghproxy.net/raw.githubusercontent.com/pdone/lx-music-source/main/qdy/latest.js"
-DEFAULT_SOURCE_ID="musicapi.js"
-DEFAULT_SOURCE_NAME="默认聚合音源"
+# 默认源地址/标识统一由 lib/common.sh 维护
+DEFAULT_SOURCE_URL="${LX_SOURCE_URL}"
+DEFAULT_SOURCE_ID="${LX_SOURCE_SCRIPT_ID}"
+DEFAULT_SOURCE_NAME="${LX_SOURCE_SCRIPT_NAME}"
 SOURCE_UPDATE_INTERVAL_SECONDS="${SOURCE_UPDATE_INTERVAL_SECONDS:-86400}"
 SOURCE_TIMER_TICK_SECONDS="${SOURCE_TIMER_TICK_SECONDS:-3600}"
 SOURCE_ENABLED_FILE=""
 SOURCE_AUTO_UPDATE_FILE=""
 SOURCE_FORCE_UPDATE_FILE=""
+MAX_CONCURRENT_DOWNLOADS_FILE=""
 SOURCE_TIMER_PID_FILE="${RUN_DIR}/source_timer.pid"
 SOURCE_UPDATE_LOG="${LOG_DIR}/source-update.log"
 SOURCE_CHANGED=0
 
 resolve_storage_dirs() {
-  SHARE_ROOT="${SHARED_BASE}"
-  if [ ! -d "${SHARE_ROOT}" ]; then
-    for v in /volume*; do
-      [ -d "${v}" ] || continue
-      case "${v}" in
-        /volume[0-9]*)
-          if [ -d "${v}/lxserver" ]; then
-            SHARE_ROOT="${v}/lxserver"
-            break
-          fi
-          ;;
-      esac
-    done
-  fi
-  if [ ! -d "${SHARE_ROOT}" ]; then
+  SHARE_ROOT="$(lx_share_root)" || {
+    echo "ERROR: shared directory not found: ${SHARED_BASE} or /volume*/lxserver" >&2
     return 1
-  fi
+  }
   DATA_DIR="${SHARE_ROOT}/data"
   CACHE_DIR="${SHARE_ROOT}/cache"
   MUSIC_DIR="${SHARE_ROOT}/music"
   LOG_DIR="${SHARE_ROOT}/logs"
   PERSIST_DIR="${SHARE_ROOT}/${PERSIST_SUBDIR}"
-  PORT_FILE="${PERSIST_DIR}/port"
-  BIND_IP_FILE="${PERSIST_DIR}/bind_ip"
-  PASSWORD_FILE="${PERSIST_DIR}/admin_password"
-  SOURCE_ENABLED_FILE="${PERSIST_DIR}/default_source_enabled"
-  SOURCE_AUTO_UPDATE_FILE="${PERSIST_DIR}/source_auto_update_enabled"
-  SOURCE_FORCE_UPDATE_FILE="${PERSIST_DIR}/source_force_update"
+  PORT_FILE="${PERSIST_DIR}/${LX_FILE_PORT}"
+  BIND_IP_FILE="${PERSIST_DIR}/${LX_FILE_BIND_IP}"
+  PASSWORD_FILE="${PERSIST_DIR}/${LX_FILE_PASSWORD}"
+  SOURCE_ENABLED_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_ENABLED}"
+  SOURCE_AUTO_UPDATE_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_AUTO_UPDATE}"
+  SOURCE_FORCE_UPDATE_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_FORCE}"
+  MAX_CONCURRENT_DOWNLOADS_FILE="${PERSIST_DIR}/${LX_FILE_MAX_DOWNLOADS}"
   SOURCE_UPDATE_LOG="${LOG_DIR}/source-update.log"
   return 0
 }
@@ -113,19 +111,6 @@ ensure_open_cache_location_data() {
   fi
 }
 
-read_flag_default_1() {
-  f="$1"
-  if [ ! -f "${f}" ]; then
-    echo "1"
-    return 0
-  fi
-  v="$(tr -d ' \t\r\n' < "${f}" 2>/dev/null || true)"
-  case "${v}" in
-    0|false|FALSE|off|OFF|no|NO) echo "0" ;;
-    *) echo "1" ;;
-  esac
-}
-
 download_file() {
   src_url="$1"
   dst_file="$2"
@@ -148,7 +133,11 @@ fix_source_file_permissions() {
   fi
 }
 
+# 刷新默认源脚本。
+# 模式 startup：仅在「本地文件缺失」或「手动强更标记存在」时联网，避免服务启动被网络 IO 阻塞；
+# 模式 timer：后台定时器使用，按 auto_update 与 24 小时节流检查。
 update_default_source_script() {
+  source_mode="${1:-timer}"
   SOURCE_ROOT="${DATA_DIR}/users/source"
   OPEN_SOURCE_DIR="${SOURCE_ROOT}/_open"
   META_FILE="${OPEN_SOURCE_DIR}/sources.json"
@@ -158,11 +147,11 @@ update_default_source_script() {
 
   mkdir -p "${OPEN_SOURCE_DIR}" 2>/dev/null || return 0
 
-  source_enabled="$(read_flag_default_1 "${SOURCE_ENABLED_FILE}")"
+  source_enabled="$(lx_read_flag_default_1 "${SOURCE_ENABLED_FILE}")"
   if [ "${source_enabled}" != "1" ]; then
     return 1
   fi
-  auto_update_enabled="$(read_flag_default_1 "${SOURCE_AUTO_UPDATE_FILE}")"
+  auto_update_enabled="$(lx_read_flag_default_1 "${SOURCE_AUTO_UPDATE_FILE}")"
   force_update=0
   if [ -f "${SOURCE_FORCE_UPDATE_FILE}" ]; then
     force_update=1
@@ -170,9 +159,16 @@ update_default_source_script() {
   fi
 
   now_ts="$(date +%s 2>/dev/null || echo 0)"
-  last_ts="$(tr -d ' \t\r\n' 2>/dev/null < "${CHECK_STAMP_FILE}" || echo 0)"
+  case "${now_ts}" in ''|*[!0-9]*) now_ts=0 ;; esac
+  last_ts="$(lx_read_trim "${CHECK_STAMP_FILE}")"
+  case "${last_ts}" in ''|*[!0-9]*) last_ts=0 ;; esac
   should_check=0
-  if [ ! -f "${SCRIPT_FILE}" ]; then
+  if [ "${source_mode}" = "startup" ]; then
+    # 启动路径：只处理必须联网的两种情况，定期检查交给后台定时器
+    if [ ! -f "${SCRIPT_FILE}" ] || [ "${force_update}" -eq 1 ]; then
+      should_check=1
+    fi
+  elif [ ! -f "${SCRIPT_FILE}" ]; then
     should_check=1
   elif [ "${force_update}" -eq 1 ]; then
     should_check=1
@@ -210,64 +206,29 @@ register_default_source_meta() {
   if [ ! -x "${NODE_BIN}" ]; then
     return 0
   fi
-  "${NODE_BIN}" -e "
-const fs = require('fs')
-const metaPath = process.argv[1]
-const scriptPath = process.argv[2]
-const id = process.argv[3]
-const name = process.argv[4]
-let original = null
-let list = []
-try {
-  if (fs.existsSync(metaPath)) {
-    original = fs.readFileSync(metaPath, 'utf8')
-    const parsed = JSON.parse(original)
-    if (Array.isArray(parsed)) list = parsed
-  }
-} catch {}
-let entry = list.find(i => i && i.id === id)
-if (!entry) {
-  list.push({ id, name, enabled: true, allowUnsafeVM: true })
-} else {
-  // 源文件头部元信息与 lxserver extractMetadata 同规则，刷新已有条目
-  let header = null
-  try {
-    if (scriptPath && fs.existsSync(scriptPath)) header = fs.readFileSync(scriptPath, 'utf8')
-  } catch {}
-  const commentMatch = header && header.match(/\/\*[*!]([\s\S]*?)\*\//)
-  if (commentMatch) {
-    const comment = commentMatch[1]
-    const pick = (re) => { const m = comment.match(re); return m ? m[1].trim() : null }
-    const fields = {
-      version: pick(/@version\s+(.+)/),
-      author: pick(/@author\s+(.+)/),
-      description: pick(/@description\s+(.+)/),
-      homepage: pick(/@(?:repository|homepage)\s+(.+)/),
-    }
-    for (const key of Object.keys(fields)) {
-      if (fields[key] !== null) entry[key] = fields[key]
-    }
-  }
-}
-const next = JSON.stringify(list, null, 2)
-if (original !== next) fs.writeFileSync(metaPath, next)
-" "${META_FILE}" "${SCRIPT_FILE}" "${DEFAULT_SOURCE_ID}" "${DEFAULT_SOURCE_NAME}" 2>/dev/null || true
+  REGISTER_SCRIPT="${SCRIPT_DIR}/lib/register-source.js"
+  if [ ! -f "${REGISTER_SCRIPT}" ]; then
+    return 0
+  fi
+  "${NODE_BIN}" "${REGISTER_SCRIPT}" \
+    "${META_FILE}" "${SCRIPT_FILE}" "${DEFAULT_SOURCE_ID}" "${DEFAULT_SOURCE_NAME}" 2>/dev/null || true
   fix_source_file_permissions "${META_FILE}"
   fix_source_file_permissions "${SCRIPT_FILE}"
 }
 
+# 启动路径：仅在本地源缺失或存在手动强更标记时联网，其余交给后台定时器
 ensure_default_open_source() {
-  update_default_source_script || return 0
+  update_default_source_script startup || return 0
   register_default_source_meta
 }
 
 source_restart_service() {
-  CTL_SCRIPT="/var/packages/${SYNOPKG_PKGNAME:-lxserver}/scripts/start-stop-status"
-  {
-    echo "[$(date '+%F %T')] source-timer: default source content changed, restarting service"
-  } >> "${SOURCE_UPDATE_LOG}" 2>/dev/null || true
+  CTL_SCRIPT="${SCRIPT_DIR}/start-stop-status"
+  lx_log "${SOURCE_UPDATE_LOG}" "source-timer: 默认源内容变化，重启服务"
+  # 独立进程执行重启：stop 会终止本定时器，nohup 子进程不受影响
+  # shellcheck disable=SC2016  # $0 故意不展开，由 sh -c 子进程解析
   nohup env SYNOPKG_PKGNAME="${SYNOPKG_PKGNAME:-lxserver}" SYNOPKG_PKGDEST="${PKG_DIR}" \
-    sh -c "'${CTL_SCRIPT}' stop && '${CTL_SCRIPT}' start" >> "${SOURCE_UPDATE_LOG}" 2>&1 &
+    sh -c '"$0" stop && "$0" start' "${CTL_SCRIPT}" >> "${SOURCE_UPDATE_LOG}" 2>&1 &
 }
 
 source_timer_loop() {
@@ -277,7 +238,7 @@ source_timer_loop() {
     [ -f "${SOURCE_TIMER_PID_FILE}" ] || exit 0
     # 手动强更标记正等待重启流程消费，跳过本轮避免双重重启
     [ -f "${SOURCE_FORCE_UPDATE_FILE}" ] && continue
-    update_default_source_script || continue
+    update_default_source_script timer || continue
     if [ "${SOURCE_CHANGED}" = "1" ]; then
       source_restart_service
       exit 0
@@ -297,13 +258,15 @@ lx_index_pids() {
     [ -r "${pid_dir}/cmdline" ] || continue
     pid="${pid_dir#/proc/}"
     cmd="$(tr '\0' ' ' <"${pid_dir}/cmdline" 2>/dev/null || true)"
-    case "${cmd}" in *"${APP_INDEX}"*) printf '%s ' "${pid}" ;; esac
+    # 必须同时是 node 进程且指向本套件入口，避免误杀编辑器等打开同路径的进程
+    case "${cmd}" in
+      *node*"${APP_INDEX}"*) printf '%s ' "${pid}" ;;
+    esac
   done
 }
 
 ensure_dirs() {
   if ! resolve_storage_dirs; then
-    echo "ERROR: shared directory not found: ${SHARED_BASE} or /volume*/lxserver" >&2
     return 1
   fi
   if ! ensure_writable_storage; then
@@ -320,7 +283,7 @@ ensure_dirs() {
   mkdir -p "${RUN_DIR}"
   mkdir -p "${PERSIST_DIR}" || true
   # 从旧版 target/var 迁移一次（升级前写在套件目录内的配置）
-  for f in port admin_password bind_ip; do
+  for f in "${LX_FILE_PORT}" "${LX_FILE_PASSWORD}" "${LX_FILE_BIND_IP}" "${LX_FILE_MAX_DOWNLOADS}"; do
     if [ ! -f "${PERSIST_DIR}/${f}" ] && [ -f "${OLD_PKG_VAR}/${f}" ]; then
       cp -a "${OLD_PKG_VAR}/${f}" "${PERSIST_DIR}/${f}" 2>/dev/null || true
     fi
@@ -342,11 +305,11 @@ start_daemon() {
   export LOG_PATH="${LOG_DIR}"
   export LX_CACHE_PATH="${CACHE_DIR}"
   export LX_MUSIC_PATH="${MUSIC_DIR}"
-  PORT_VALUE="$(tr -d ' \t\r\n' < "${PORT_FILE}" 2>/dev/null || true)"
+  PORT_VALUE="$(lx_read_trim "${PORT_FILE}")"
   if [ -z "${PORT_VALUE}" ]; then
     PORT_VALUE="${PORT_DEFAULT}"
   fi
-  BIND_IP_VALUE="$(tr -d ' \t\r\n' < "${BIND_IP_FILE}" 2>/dev/null || true)"
+  BIND_IP_VALUE="$(lx_read_trim "${BIND_IP_FILE}")"
   if [ -z "${BIND_IP_VALUE}" ]; then
     BIND_IP_VALUE="${BIND_IP_DEFAULT}"
   fi
@@ -360,6 +323,11 @@ start_daemon() {
     if [ -n "${PASSWORD_VALUE}" ]; then
       export FRONTEND_PASSWORD="${PASSWORD_VALUE}"
     fi
+  fi
+  # 初始安装时由 postinst 写入的并发缓存下载数限制，仅在文件存在且为正整数时生效
+  MAX_DOWNLOADS_VALUE="$(lx_read_trim "${MAX_CONCURRENT_DOWNLOADS_FILE}")"
+  if lx_is_positive_int "${MAX_DOWNLOADS_VALUE}"; then
+    export LX_MAX_CONCURRENT_CACHE_DOWNLOADS="${MAX_DOWNLOADS_VALUE}"
   fi
   cd "${APP_DIR}" || exit 1
   "${NODE_BIN}" index.js >> "${LOG_DIR}/stdout.log" 2>> "${LOG_DIR}/stderr.log" &
