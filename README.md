@@ -17,7 +17,6 @@
 - `spk/scripts/start-stop-status`：服务启动/停止/状态脚本
 - `spk/scripts/postinst`：安装/升级后处理（写入向导配置、初始并发下载限制）
 - `spk/scripts/lib/common.sh`：公共库，包路径常量、持久化文件名与通用函数，被 `scripts/*` 与 `ui/apply.cgi` 共同 source
-- `spk/scripts/lib/register-source.js`：默认源元数据注册/刷新（解析源文件头部注释，与 lxserver 规则一致）
 - `spk/ui/`：DSM 桌面入口（`LXServer.js`、`config`）与配置页（`index.html`、`apply.cgi`）
 - `spk/conf/privilege`：DSM 7 运行用户权限声明
 - `spk/conf/resource`：资源声明
@@ -25,7 +24,7 @@
 - `spk/PACKAGE_ICON_256.PNG`：套件图标（256x256）
 - `build-spk.sh`：一键构建 `.spk`（Linux / macOS / WSL）
 
-改端口、默认源地址、持久化文件名等常量时，优先改 `spk/scripts/lib/common.sh`，避免多处不一致。
+改端口、持久化文件名等常量时，优先改 `spk/scripts/lib/common.sh`，避免多处不一致。
 
 ## GitHub Actions 自动构建
 
@@ -82,7 +81,7 @@ mkdir -p /volume1/lxserver && chown lxserver:lxserver /volume1/lxserver
 - `/var/packages/lxserver/shares/lxserver/cache`
 - `/var/packages/lxserver/shares/lxserver/music`
 
-**端口与管理密码**（升级后会保留）：为避免 DSM 升级替换 `target/var`，向导写入的端口与 `FRONTEND_PASSWORD` 对应文件存放在共享目录下：
+**端口与管理密码**（升级后会保留）：为避免 DSM 升级替换 `target/var`，向导写入的端口与 `ADMIN_PASSWORD` 对应文件存放在共享目录下：
 
 - `/var/packages/lxserver/shares/lxserver/synology-pkg-var/port`
 - `/var/packages/lxserver/shares/lxserver/synology-pkg-var/bind_ip`
@@ -114,21 +113,8 @@ synopkg restart lxserver
 ## 管理密码
 
 - 安装向导填写的管理密码会写入共享目录下的 `synology-pkg-var/admin_password`（见「数据目录」一节）
-- 运行时会自动作为 `FRONTEND_PASSWORD` 注入服务进程
+- 运行时会自动作为 `ADMIN_PASSWORD` 注入服务进程（上游原 `FRONTEND_PASSWORD` 已更名）
 - 若未填写该项，则沿用项目默认密码 `123456`
-
-## 默认源控制
-
-- 默认源脚本地址：`https://m-api.ceseet.me/script`（安装后首次启动自动下载为 `musicapi.js`）
-- 套件管理页面可配置：
-  - 启用/关闭默认自定义源
-  - 启用/关闭默认源自动更新（默认开启）
-  - 手动“立即检查并更新默认源”（触发后会重启服务）
-- 更新时机：
-  - 服务启动时**只在**「本地源文件缺失」或「手动强更标记存在」两种情况下联网下载，避免启动被网络 IO 阻塞
-  - 服务运行期间由后台定时器每小时检查一次（距上次检查超过 24 小时且自动更新开启时），内容有变化则自动重启服务使新源生效
-  - 每次会同步刷新 `sources.json` 中该源的版本/作者/描述（解析脚本头部注释，与 lxserver 规则一致）
-  - 定时器重启日志见共享目录 `logs/source-update.log`，配置页重启日志见 `synology-pkg-var/apply-restart.log`
 
 ## 注意事项
 

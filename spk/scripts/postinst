@@ -36,7 +36,7 @@ case "${SYNOPKG_PKG_STATUS:-}" in
     fi
 
     if [ -n "${WIZARD_ADMIN_PASSWORD:-}" ]; then
-      # 密码文件不能带换行（运行时整体作为 FRONTEND_PASSWORD 注入）
+      # 密码文件不能带换行（运行时整体作为 ADMIN_PASSWORD 注入）
       tmp_file="${PASSWORD_FILE}.tmp.$$"
       if printf '%s' "${WIZARD_ADMIN_PASSWORD}" > "${tmp_file}" &&
         mv -f "${tmp_file}" "${PASSWORD_FILE}" 2>/dev/null; then

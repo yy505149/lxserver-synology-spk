@@ -28,19 +28,7 @@ PASSWORD_FILE=""
 OLD_PKG_VAR="${VAR_DIR}"
 OPEN_USER_DIR=""
 OPEN_SETTINGS=""
-# 默认源地址/标识统一由 lib/common.sh 维护
-DEFAULT_SOURCE_URL="${LX_SOURCE_URL}"
-DEFAULT_SOURCE_ID="${LX_SOURCE_SCRIPT_ID}"
-DEFAULT_SOURCE_NAME="${LX_SOURCE_SCRIPT_NAME}"
-SOURCE_UPDATE_INTERVAL_SECONDS="${SOURCE_UPDATE_INTERVAL_SECONDS:-86400}"
-SOURCE_TIMER_TICK_SECONDS="${SOURCE_TIMER_TICK_SECONDS:-3600}"
-SOURCE_ENABLED_FILE=""
-SOURCE_AUTO_UPDATE_FILE=""
-SOURCE_FORCE_UPDATE_FILE=""
 MAX_CONCURRENT_DOWNLOADS_FILE=""
-SOURCE_TIMER_PID_FILE="${RUN_DIR}/source_timer.pid"
-SOURCE_UPDATE_LOG="${LOG_DIR}/source-update.log"
-SOURCE_CHANGED=0
 
 resolve_storage_dirs() {
   SHARE_ROOT="$(lx_share_root)" || {
@@ -55,11 +43,7 @@ resolve_storage_dirs() {
   PORT_FILE="${PERSIST_DIR}/${LX_FILE_PORT}"
   BIND_IP_FILE="${PERSIST_DIR}/${LX_FILE_BIND_IP}"
   PASSWORD_FILE="${PERSIST_DIR}/${LX_FILE_PASSWORD}"
-  SOURCE_ENABLED_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_ENABLED}"
-  SOURCE_AUTO_UPDATE_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_AUTO_UPDATE}"
-  SOURCE_FORCE_UPDATE_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_FORCE}"
   MAX_CONCURRENT_DOWNLOADS_FILE="${PERSIST_DIR}/${LX_FILE_MAX_DOWNLOADS}"
-  SOURCE_UPDATE_LOG="${LOG_DIR}/source-update.log"
   return 0
 }
 
@@ -109,141 +93,6 @@ ensure_open_cache_location_data() {
   else
     rm -f "${tmp_file}" 2>/dev/null || true
   fi
-}
-
-download_file() {
-  src_url="$1"
-  dst_file="$2"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 10 --max-time 30 "${src_url}" -o "${dst_file}"
-    return $?
-  fi
-  if command -v wget >/dev/null 2>&1; then
-    wget -q -T 30 -O "${dst_file}" "${src_url}"
-    return $?
-  fi
-  return 1
-}
-
-fix_source_file_permissions() {
-  target_file="$1"
-  if [ -e "${target_file}" ]; then
-    chown lxserver:lxserver "${target_file}" 2>/dev/null || true
-    chmod 640 "${target_file}" 2>/dev/null || true
-  fi
-}
-
-# 刷新默认源脚本。
-# 模式 startup：仅在「本地文件缺失」或「手动强更标记存在」时联网，避免服务启动被网络 IO 阻塞；
-# 模式 timer：后台定时器使用，按 auto_update 与 24 小时节流检查。
-update_default_source_script() {
-  source_mode="${1:-timer}"
-  SOURCE_ROOT="${DATA_DIR}/users/source"
-  OPEN_SOURCE_DIR="${SOURCE_ROOT}/_open"
-  META_FILE="${OPEN_SOURCE_DIR}/sources.json"
-  SCRIPT_FILE="${OPEN_SOURCE_DIR}/${DEFAULT_SOURCE_ID}"
-  CHECK_STAMP_FILE="${PERSIST_DIR}/source_update_check_ts"
-  SOURCE_CHANGED=0
-
-  mkdir -p "${OPEN_SOURCE_DIR}" 2>/dev/null || return 0
-
-  source_enabled="$(lx_read_flag_default_1 "${SOURCE_ENABLED_FILE}")"
-  if [ "${source_enabled}" != "1" ]; then
-    return 1
-  fi
-  auto_update_enabled="$(lx_read_flag_default_1 "${SOURCE_AUTO_UPDATE_FILE}")"
-  force_update=0
-  if [ -f "${SOURCE_FORCE_UPDATE_FILE}" ]; then
-    force_update=1
-    rm -f "${SOURCE_FORCE_UPDATE_FILE}" 2>/dev/null || true
-  fi
-
-  now_ts="$(date +%s 2>/dev/null || echo 0)"
-  case "${now_ts}" in ''|*[!0-9]*) now_ts=0 ;; esac
-  last_ts="$(lx_read_trim "${CHECK_STAMP_FILE}")"
-  case "${last_ts}" in ''|*[!0-9]*) last_ts=0 ;; esac
-  should_check=0
-  if [ "${source_mode}" = "startup" ]; then
-    # 启动路径：只处理必须联网的两种情况，定期检查交给后台定时器
-    if [ ! -f "${SCRIPT_FILE}" ] || [ "${force_update}" -eq 1 ]; then
-      should_check=1
-    fi
-  elif [ ! -f "${SCRIPT_FILE}" ]; then
-    should_check=1
-  elif [ "${force_update}" -eq 1 ]; then
-    should_check=1
-  elif [ "${auto_update_enabled}" != "1" ]; then
-    should_check=0
-  elif [ "${SOURCE_UPDATE_INTERVAL_SECONDS}" -le 0 ]; then
-    should_check=1
-  elif [ $((now_ts - last_ts)) -ge "${SOURCE_UPDATE_INTERVAL_SECONDS}" ]; then
-    should_check=1
-  fi
-
-  if [ "${should_check}" -eq 1 ]; then
-    tmp_file="${SCRIPT_FILE}.download.$$"
-    if download_file "${DEFAULT_SOURCE_URL}" "${tmp_file}" 2>/dev/null; then
-      if [ ! -s "${tmp_file}" ]; then
-        rm -f "${tmp_file}" 2>/dev/null || true
-      elif [ ! -f "${SCRIPT_FILE}" ] || ! cmp -s "${tmp_file}" "${SCRIPT_FILE}" 2>/dev/null; then
-        mv -f "${tmp_file}" "${SCRIPT_FILE}" 2>/dev/null || true
-        fix_source_file_permissions "${SCRIPT_FILE}"
-        SOURCE_CHANGED=1
-      else
-        rm -f "${tmp_file}" 2>/dev/null || true
-      fi
-      echo "${now_ts}" > "${CHECK_STAMP_FILE}" 2>/dev/null || true
-      chown lxserver:lxserver "${CHECK_STAMP_FILE}" 2>/dev/null || true
-      chmod 644 "${CHECK_STAMP_FILE}" 2>/dev/null || true
-    else
-      rm -f "${tmp_file}" 2>/dev/null || true
-    fi
-  fi
-  return 0
-}
-
-register_default_source_meta() {
-  if [ ! -x "${NODE_BIN}" ]; then
-    return 0
-  fi
-  REGISTER_SCRIPT="${SCRIPT_DIR}/lib/register-source.js"
-  if [ ! -f "${REGISTER_SCRIPT}" ]; then
-    return 0
-  fi
-  "${NODE_BIN}" "${REGISTER_SCRIPT}" \
-    "${META_FILE}" "${SCRIPT_FILE}" "${DEFAULT_SOURCE_ID}" "${DEFAULT_SOURCE_NAME}" 2>/dev/null || true
-  fix_source_file_permissions "${META_FILE}"
-  fix_source_file_permissions "${SCRIPT_FILE}"
-}
-
-# 启动路径：仅在本地源缺失或存在手动强更标记时联网，其余交给后台定时器
-ensure_default_open_source() {
-  update_default_source_script startup || return 0
-  register_default_source_meta
-}
-
-source_restart_service() {
-  CTL_SCRIPT="${SCRIPT_DIR}/start-stop-status"
-  lx_log "${SOURCE_UPDATE_LOG}" "source-timer: 默认源内容变化，重启服务"
-  # 独立进程执行重启：stop 会终止本定时器，nohup 子进程不受影响
-  # shellcheck disable=SC2016  # $0 故意不展开，由 sh -c 子进程解析
-  nohup env SYNOPKG_PKGNAME="${SYNOPKG_PKGNAME:-lxserver}" SYNOPKG_PKGDEST="${PKG_DIR}" \
-    sh -c '"$0" stop && "$0" start' "${CTL_SCRIPT}" >> "${SOURCE_UPDATE_LOG}" 2>&1 &
-}
-
-source_timer_loop() {
-  while :; do
-    sleep "${SOURCE_TIMER_TICK_SECONDS}"
-    # stop 时会删除 pid 文件，定时器据此退出
-    [ -f "${SOURCE_TIMER_PID_FILE}" ] || exit 0
-    # 手动强更标记正等待重启流程消费，跳过本轮避免双重重启
-    [ -f "${SOURCE_FORCE_UPDATE_FILE}" ] && continue
-    update_default_source_script timer || continue
-    if [ "${SOURCE_CHANGED}" = "1" ]; then
-      source_restart_service
-      exit 0
-    fi
-  done
 }
 
 # 优先使用 SPK 内置 Node 22（含 node:sqlite，lxserver 要求 >=22.13），再回退到群晖套件 / PATH
@@ -307,7 +156,6 @@ ensure_dirs() {
 start_daemon() {
   ensure_dirs || return 1
   ensure_open_cache_location_data
-  ensure_default_open_source
   export NODE_ENV="production"
   export DATA_PATH="${DATA_DIR}"
   export LOG_PATH="${LOG_DIR}"
@@ -329,7 +177,8 @@ start_daemon() {
   if [ -f "${PASSWORD_FILE}" ]; then
     PASSWORD_VALUE="$(cat "${PASSWORD_FILE}" 2>/dev/null || true)"
     if [ -n "${PASSWORD_VALUE}" ]; then
-      export FRONTEND_PASSWORD="${PASSWORD_VALUE}"
+      # 上游已将 FRONTEND_PASSWORD 更名为 ADMIN_PASSWORD（见上游 changelog），注入新名称
+      export ADMIN_PASSWORD="${PASSWORD_VALUE}"
     fi
   fi
   # 初始安装时由 postinst 写入的并发缓存下载数限制，仅在文件存在且为正整数时生效
@@ -348,26 +197,9 @@ start_daemon() {
     echo "ERROR: node 进程启动后立即退出，请查看 ${LOG_DIR}/stderr.log" >&2
     return 1
   fi
-  # 清理残留的旧定时器（如 node 异常退出后未被 stop 收割），避免重复启动
-  if [ -f "${SOURCE_TIMER_PID_FILE}" ]; then
-    old_timer_pid="$(tr -d ' \t\r\n' <"${SOURCE_TIMER_PID_FILE}" 2>/dev/null || true)"
-    if [ -n "${old_timer_pid}" ] && kill -0 "${old_timer_pid}" 2>/dev/null; then
-      kill -TERM "${old_timer_pid}" 2>/dev/null || true
-    fi
-  fi
-  source_timer_loop &
-  echo $! > "${SOURCE_TIMER_PID_FILE}"
 }
 
 stop_daemon() {
-  if [ -f "${SOURCE_TIMER_PID_FILE}" ]; then
-    timer_pid="$(tr -d ' \t\r\n' <"${SOURCE_TIMER_PID_FILE}" 2>/dev/null || true)"
-    if [ -n "${timer_pid}" ] && kill -0 "${timer_pid}" 2>/dev/null; then
-      kill -TERM "${timer_pid}" 2>/dev/null || true
-    fi
-    rm -f "${SOURCE_TIMER_PID_FILE}" 2>/dev/null || true
-  fi
-
   if [ -f "${PID_FILE}" ]; then
     pid="$(tr -d ' \t\r\n' <"${PID_FILE}" 2>/dev/null || true)"
     if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then

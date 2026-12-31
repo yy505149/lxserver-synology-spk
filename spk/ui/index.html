@@ -44,7 +44,6 @@
       .actions { margin-top: 16px; display: flex; gap: 8px; }
       button { padding: 8px 14px; border: 0; border-radius: 6px; cursor: pointer; }
       #saveBtn { background: #0b63d9; color: #fff; }
-      #updateBtn { background: #147d4a; color: #fff; }
       #msg { margin-top: 12px; color: #1b5e20; white-space: pre-wrap; font-size: 13px; }
       #err { margin-top: 12px; color: #b71c1c; white-space: pre-wrap; font-size: 13px; }
     </style>
@@ -66,17 +65,8 @@
           <label for="password">管理密码</label>
           <input id="newPassword" type="password" placeholder="留空则不修改" />
         </div>
-        <div class="row switch-row">
-          <input id="defaultSourceEnabled" type="checkbox" checked />
-          <label for="defaultSourceEnabled">启用默认自定义源（<span id="sourceIdLabel">musicapi.js</span>）</label>
-        </div>
-        <div class="row switch-row">
-          <input id="autoUpdateEnabled" type="checkbox" checked />
-          <label for="autoUpdateEnabled">启用默认源自动更新（按定期间隔）</label>
-        </div>
         <div class="actions">
           <button id="saveBtn">保存并生效</button>
-          <button id="updateBtn" disabled>立即检查并更新默认源</button>
         </div>
         <div id="msg"></div>
         <div id="err"></div>
@@ -84,13 +74,9 @@
     </div>
     <script>
       const saveBtn = document.getElementById("saveBtn");
-      const updateBtn = document.getElementById("updateBtn");
       const msg = document.getElementById("msg");
       const err = document.getElementById("err");
       const portEl = document.getElementById("port");
-      const defaultSourceEnabledEl = document.getElementById("defaultSourceEnabled");
-      const autoUpdateEnabledEl = document.getElementById("autoUpdateEnabled");
-      const sourceIdLabel = document.getElementById("sourceIdLabel");
 
       // 统一的 CGI 请求：返回解析后的 JSON；失败时抛出带提示的 Error
       async function requestCgi(method, params) {
@@ -117,9 +103,6 @@
 
       function fillForm(data) {
         if (data.port) portEl.value = String(data.port);
-        defaultSourceEnabledEl.checked = String(data.default_source_enabled || "1") === "1";
-        autoUpdateEnabledEl.checked = String(data.source_auto_update_enabled || "1") === "1";
-        if (data.default_source_id) sourceIdLabel.textContent = data.default_source_id;
       }
 
       (async () => {
@@ -128,8 +111,6 @@
         } catch {
           // 读取失败时回退默认端口，保持页面可用
           if (!portEl.value) portEl.value = "9527";
-        } finally {
-          updateBtn.disabled = false;
         }
       })();
 
@@ -148,8 +129,6 @@
           const body = new URLSearchParams();
           body.set("port", port);
           body.set("bind_ip", "::");
-          body.set("default_source_enabled", defaultSourceEnabledEl.checked ? "1" : "0");
-          body.set("source_auto_update_enabled", autoUpdateEnabledEl.checked ? "1" : "0");
           if (newPassword) body.set("password", newPassword);
           await requestCgi("POST", body);
           msg.textContent = "配置已保存，套件已请求重启。";
@@ -162,24 +141,6 @@
           showError(e);
         } finally {
           saveBtn.disabled = false;
-        }
-      });
-
-      updateBtn.addEventListener("click", async () => {
-        err.textContent = "";
-        msg.textContent = "";
-        saveBtn.disabled = true;
-        updateBtn.disabled = true;
-        try {
-          const body = new URLSearchParams();
-          body.set("action", "update_source");
-          await requestCgi("POST", body);
-          msg.textContent = "已触发默认源更新并重启服务，请稍后刷新页面查看效果。";
-        } catch (e) {
-          showError(e);
-        } finally {
-          saveBtn.disabled = false;
-          updateBtn.disabled = false;
         }
       });
     </script>

@@ -20,9 +20,6 @@ PERSIST_DIR="$(lx_persist_dir)"
 PORT_FILE="${PERSIST_DIR}/${LX_FILE_PORT}"
 BIND_IP_FILE="${PERSIST_DIR}/${LX_FILE_BIND_IP}"
 PASSWORD_FILE="${PERSIST_DIR}/${LX_FILE_PASSWORD}"
-SOURCE_ENABLED_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_ENABLED}"
-SOURCE_AUTO_UPDATE_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_AUTO_UPDATE}"
-SOURCE_FORCE_UPDATE_FILE="${PERSIST_DIR}/${LX_FILE_SOURCE_FORCE}"
 RESTART_LOG="${PERSIST_DIR}/apply-restart.log"
 
 # POSIX 实现的表单解码：+ → 空格，%XX → 字节（先转义反斜杠，避免 printf %b 误解释）
@@ -36,13 +33,6 @@ get_form_value() {
   body="$2"
   raw="$(printf '%s' "$body" | tr '&' '\n' | awk -F= -v k="$key" '$1==k {print substr($0, index($0, "=")+1); exit}')"
   urldecode "$raw"
-}
-
-normalize_bool() {
-  case "$1" in
-    1|true|TRUE|on|ON|yes|YES) echo "1" ;;
-    *) echo "0" ;;
-  esac
 }
 
 # 先写临时文件，全部就绪后再统一改名提交，避免中途失败留下半更新状态
@@ -66,11 +56,8 @@ if [ "${REQUEST_METHOD}" = "GET" ]; then
   else
     HAS_PASSWORD="false"
   fi
-  DEFAULT_SOURCE_ENABLED="$(lx_read_flag_default_1 "${SOURCE_ENABLED_FILE}")"
-  SOURCE_AUTO_UPDATE_ENABLED="$(lx_read_flag_default_1 "${SOURCE_AUTO_UPDATE_FILE}")"
-  printf '{"success":true,"port":"%s","bind_ip":"%s","has_password":%s,"default_source_enabled":"%s","source_auto_update_enabled":"%s","default_source_id":"%s"}\n' \
-    "${PORT_VALUE}" "${BIND_IP_VALUE}" "${HAS_PASSWORD}" \
-    "${DEFAULT_SOURCE_ENABLED}" "${SOURCE_AUTO_UPDATE_ENABLED}" "${LX_SOURCE_SCRIPT_ID}"
+  printf '{"success":true,"port":"%s","bind_ip":"%s","has_password":%s}\n' \
+    "${PORT_VALUE}" "${BIND_IP_VALUE}" "${HAS_PASSWORD}"
   exit 0
 fi
 
@@ -92,29 +79,15 @@ read_post_data() {
 }
 
 BODY="$(read_post_data)"
-ACTION="$(get_form_value action "$BODY" | tr -d ' \t\r\n')"
 
 if [ ! -d "${PERSIST_DIR}" ] && ! mkdir -p "${PERSIST_DIR}" 2>/dev/null; then
   echo '{"success":false,"error":"无法创建配置目录"}'
   exit 0
 fi
 
-if [ "${ACTION}" = "update_source" ]; then
-  date +%s > "${SOURCE_FORCE_UPDATE_FILE}" 2>/dev/null || true
-  CTL_SCRIPT="${PKG_BASE}/scripts/start-stop-status"
-  lx_log "${RESTART_LOG}" "apply.cgi: requested source update"
-  # shellcheck disable=SC2016  # $0 故意不展开，由 sh -c 子进程解析
-  nohup env SYNOPKG_PKGNAME="${SYNOPKG_PKGNAME}" SYNOPKG_PKGDEST="${TARGET_DIR}" \
-    sh -c '"$0" stop && "$0" start' "${CTL_SCRIPT}" >>"${RESTART_LOG}" 2>&1 &
-  echo '{"success":true}'
-  exit 0
-fi
-
 PORT="$(get_form_value port "$BODY" | tr -d ' \t\r\n')"
 BIND_IP="$(get_form_value bind_ip "$BODY" | tr -d ' \t\r\n')"
 PASSWORD="$(get_form_value password "$BODY")"
-DEFAULT_SOURCE_ENABLED="$(normalize_bool "$(get_form_value default_source_enabled "$BODY")")"
-SOURCE_AUTO_UPDATE_ENABLED="$(normalize_bool "$(get_form_value source_auto_update_enabled "$BODY")")"
 
 # ---- 全量校验：任一不通过都不写盘 ----
 if ! lx_is_positive_int "${PORT}" || [ "${PORT}" -gt 65535 ]; then
@@ -155,18 +128,6 @@ BIND_TMP="$(stage_write "${BIND_IP_FILE}" "${BIND_IP}")" || {
   exit 0
 }
 STAGED="${STAGED} ${BIND_TMP}"
-ENABLED_TMP="$(stage_write "${SOURCE_ENABLED_FILE}" "${DEFAULT_SOURCE_ENABLED}")" || {
-  staged_cleanup
-  echo '{"success":false,"error":"Failed to stage default source flag"}'
-  exit 0
-}
-STAGED="${STAGED} ${ENABLED_TMP}"
-AUTO_TMP="$(stage_write "${SOURCE_AUTO_UPDATE_FILE}" "${SOURCE_AUTO_UPDATE_ENABLED}")" || {
-  staged_cleanup
-  echo '{"success":false,"error":"Failed to stage auto update flag"}'
-  exit 0
-}
-STAGED="${STAGED} ${AUTO_TMP}"
 
 PASSWORD_TMP=""
 if [ -n "${PASSWORD}" ]; then
@@ -182,9 +143,7 @@ fi
 
 # ---- 提交：统一改名 ----
 if ! mv -f "${PORT_TMP}" "${PORT_FILE}" 2>/dev/null ||
-  ! mv -f "${BIND_TMP}" "${BIND_IP_FILE}" 2>/dev/null ||
-  ! mv -f "${ENABLED_TMP}" "${SOURCE_ENABLED_FILE}" 2>/dev/null ||
-  ! mv -f "${AUTO_TMP}" "${SOURCE_AUTO_UPDATE_FILE}" 2>/dev/null; then
+  ! mv -f "${BIND_TMP}" "${BIND_IP_FILE}" 2>/dev/null; then
   staged_cleanup
   echo '{"success":false,"error":"Failed to write config"}'
   exit 0
@@ -200,7 +159,7 @@ if [ -n "${PASSWORD_TMP}" ]; then
 fi
 
 CTL_SCRIPT="${PKG_BASE}/scripts/start-stop-status"
-lx_log "${RESTART_LOG}" "apply.cgi: requested restart (port=${PORT}, bind_ip=${BIND_IP}, default_source_enabled=${DEFAULT_SOURCE_ENABLED}, source_auto_update_enabled=${SOURCE_AUTO_UPDATE_ENABLED})"
+lx_log "${RESTART_LOG}" "apply.cgi: requested restart (port=${PORT}, bind_ip=${BIND_IP})"
 # shellcheck disable=SC2016  # $0 故意不展开，由 sh -c 子进程解析
 nohup env SYNOPKG_PKGNAME="${SYNOPKG_PKGNAME}" SYNOPKG_PKGDEST="${TARGET_DIR}" \
   sh -c '"$0" stop && "$0" start' "${CTL_SCRIPT}" >>"${RESTART_LOG}" 2>&1 &

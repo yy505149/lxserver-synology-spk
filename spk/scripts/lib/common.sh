@@ -16,18 +16,12 @@ LX_PERSIST_SUBDIR="synology-pkg-var"
 # ---- 默认配置 ----
 LX_PORT_DEFAULT="9527"
 LX_BIND_IP_DEFAULT="::"
-LX_SOURCE_URL="https://m-api.ceseet.me/script"
-LX_SOURCE_SCRIPT_ID="musicapi.js"
-LX_SOURCE_SCRIPT_NAME="默认聚合音源"
 
 # ---- 持久化文件名（位于共享目录 synology-pkg-var 下） ----
 LX_FILE_PORT="port"
 LX_FILE_BIND_IP="bind_ip"
 LX_FILE_PASSWORD="admin_password"
 LX_FILE_MAX_DOWNLOADS="max_concurrent_cache_downloads"
-LX_FILE_SOURCE_ENABLED="default_source_enabled"
-LX_FILE_SOURCE_AUTO_UPDATE="source_auto_update_enabled"
-LX_FILE_SOURCE_FORCE="source_force_update"
 
 # 读取文件内容并去除首尾空白；文件不存在时输出空
 lx_read_trim() {
@@ -36,19 +30,6 @@ lx_read_trim() {
   else
     printf ''
   fi
-}
-
-# 读取开关型配置：文件缺失按 1（开启），0/false/off/no 按 0，其余按 1
-lx_read_flag_default_1() {
-  if [ ! -f "$1" ]; then
-    echo "1"
-    return 0
-  fi
-  v="$(lx_read_trim "$1")"
-  case "${v}" in
-    0|false|FALSE|off|OFF|no|NO) echo "0" ;;
-    *) echo "1" ;;
-  esac
 }
 
 # 判断字符串是否为正整数（用于端口、并发数等）
