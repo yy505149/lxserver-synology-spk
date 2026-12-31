@@ -80,6 +80,58 @@ lx_share_root() {
   printf '%s' "${root}"
 }
 
+# 判断路径是否为已挂载的挂载点（防止卷未挂载时把目录建到根文件系统上）
+lx_is_mounted() {
+  grep -q " $1 " /proc/mounts 2>/dev/null
+}
+
+# 共享目录自愈：缺失时补建并把属主修正为包用户。
+# 背景：DSM 的 data-share 在共享目录被绕过 DSM 删除后，可能因内部注册残留
+# 误判“已存在”而跳过重建，导致服务启动时找不到共享目录。
+# 需要 root 权限（conf/privilege 通过 ctrl-script 将 prestart 指定为 run-as root）。
+# 成功返回 0；卷未挂载或无权限时返回 1。
+lx_ensure_share_root() {
+  root="$(lx_share_root)" || root=""
+  created=0
+  if [ -z "${root}" ]; then
+    target=""
+    if [ -L "${LX_SHARED_BASE}" ]; then
+      # DSM 已建软链接：只补建链接目标（与 DSM 选择的卷保持一致）；
+      # 链接指向的卷未挂载时不改用其他卷，避免状态分裂，交由启动报错
+      target="$(readlink "${LX_SHARED_BASE}" 2>/dev/null || true)"
+      case "${target}" in
+        /volume[0-9]*/*)
+          lx_is_mounted "${target%/*}" || return 1
+          ;;
+        *)
+          return 1
+          ;;
+      esac
+    else
+      # 无软链接（异常情况）：在第一个已挂载的卷上补建
+      for v in /volume*; do
+        case "${v}" in
+          /volume[0-9]*)
+            lx_is_mounted "${v}" || continue
+            target="${v}/${LX_SHARED_NAME}"
+            break
+            ;;
+        esac
+      done
+    fi
+    [ -n "${target}" ] || return 1
+    mkdir -p "${target}" 2>/dev/null || return 1
+    created=1
+    root="${target}"
+  fi
+  # 属主应为包用户：新建目录、或被手工建成其他属主时纠正（已属包用户则跳过）
+  owner="$(stat -c %U "${root}" 2>/dev/null || true)"
+  if [ "${created}" = "1" ] || { [ -n "${owner}" ] && [ "${owner}" != "${LX_PKG_NAME}" ]; }; then
+    chown "${LX_PKG_NAME}:${LX_PKG_NAME}" "${root}" 2>/dev/null || true
+  fi
+  lx_share_root >/dev/null 2>&1
+}
+
 # 持久化配置目录：共享目录不可用时回退到套件 target/var
 lx_persist_dir() {
   root="$(lx_share_root)" || root=""

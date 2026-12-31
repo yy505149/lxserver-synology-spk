@@ -270,6 +270,8 @@ lx_index_pids() {
 }
 
 ensure_dirs() {
+  # 兜底补建共享目录（正常由 prestart 以 root 完成；此处覆盖以 root 直接调 start 的路径）
+  lx_ensure_share_root || true
   if ! resolve_storage_dirs; then
     return 1
   fi
@@ -410,6 +412,18 @@ daemon_status() {
 
 # 各分支不加无条件 exit：让 start/status 透传真实退出码，DSM 才能正确显示启动失败/未运行
 case "$1" in
+  prestart)
+    # 启动前置钩子（INFO precheckstartstop=yes 才会被 DSM 调用；ctrl-script 指定以 root 运行）。
+    # DSM 的 data-share 可能因注册残留跳过重建被删掉的共享目录，这里不依赖它的判断，缺失即补建。
+    if ! lx_ensure_share_root; then
+      echo "ERROR: 共享目录缺失且无法创建（卷未挂载或无权限）" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  prestop)
+    exit 0
+    ;;
   start)
     daemon_status && exit 0
     start_daemon
